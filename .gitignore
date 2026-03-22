@@ -1,0 +1,11 @@
+.DS_Store
+.pyinstaller/
+.venv/
+__pycache__/
+build/
+dist/
+downloads/
+run_tool.log
+*.pyc
+*.pyo
+*.pyd
