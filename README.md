@@ -1,5 +1,7 @@
 # YouTube to MP3 Tool
 
+YouTube to MP3 Tool is a lightweight desktop utility that helps you download YouTube thumbnails and convert YouTube videos to MP3 with a simple GUI. It is designed for quick local use, with one-click launcher scripts for macOS and Windows, plus a macOS app builder for easier packaging.
+
 This project provides a simple desktop GUI tool for:
 
 - downloading a YouTube thumbnail image
