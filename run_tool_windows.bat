@@ -8,6 +8,8 @@ set "TOOL_FILE=%SCRIPT_DIR%tool.py"
 set "VENV_DIR=%SCRIPT_DIR%.venv"
 set "BASE_PYTHON_CMD="
 set "APP_PYTHON=%VENV_DIR%\Scripts\python.exe"
+set "APP_PYTHONW=%VENV_DIR%\Scripts\pythonw.exe"
+set "LAUNCH_PYTHON=%APP_PYTHON%"
 
 call :print_header "Starting YouTube Image + MP3 Downloader"
 echo Project folder: %SCRIPT_DIR%
@@ -31,6 +33,10 @@ if not exist "%APP_PYTHON%" (
 
 if not exist "%APP_PYTHON%" (
     call :fail_and_wait "The virtual environment was created, but python.exe was not found inside .venv."
+)
+
+if exist "%APP_PYTHONW%" (
+    set "LAUNCH_PYTHON=%APP_PYTHONW%"
 )
 
 call :print_header "Checking pip"
@@ -85,7 +91,7 @@ if errorlevel 1 (
 )
 
 call :print_header "Opening application"
-start "" "%APP_PYTHON%" "%TOOL_FILE%"
+start "" "%LAUNCH_PYTHON%" "%TOOL_FILE%"
 if errorlevel 1 (
     call :fail_and_wait "Could not launch the application."
 )
