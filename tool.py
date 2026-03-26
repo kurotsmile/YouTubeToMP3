@@ -127,12 +127,19 @@ class YouTubeToolGUI:
         link_entry.grid(row=0, column=0, sticky="ew", padx=(0, 8))
         link_entry.bind("<Return>", lambda _: self.load_thumbnail_preview())
 
+        paste_button = ttk.Button(
+            link_frame,
+            text="Paste",
+            command=self.paste_youtube_link,
+        )
+        paste_button.grid(row=0, column=1, sticky="ew", padx=(0, 8))
+
         preview_button = ttk.Button(
             link_frame,
             text="Preview Image",
             command=self.load_thumbnail_preview,
         )
-        preview_button.grid(row=0, column=1, sticky="ew")
+        preview_button.grid(row=0, column=2, sticky="ew")
 
         dir_frame = ttk.LabelFrame(main, text="Output Folder", padding=12)
         dir_frame.grid(row=3, column=0, sticky="ew", pady=(12, 0))
@@ -210,6 +217,21 @@ class YouTubeToolGUI:
         if selected:
             self.output_dir.set(selected)
             self.log(f"Selected output folder: {selected}")
+
+    def paste_youtube_link(self) -> None:
+        try:
+            clipboard_text = self.root.clipboard_get().strip()
+        except tk.TclError:
+            messagebox.showwarning("Clipboard Empty", "There is no text available in the clipboard.")
+            return
+
+        if not clipboard_text:
+            messagebox.showwarning("Clipboard Empty", "There is no text available in the clipboard.")
+            return
+
+        self.link_var.set(clipboard_text)
+        self.status_var.set("YouTube link pasted from clipboard.")
+        self.log("Pasted YouTube link from clipboard.")
 
     def open_output_dir(self) -> None:
         output_path = Path(self.output_dir.get()).expanduser()
