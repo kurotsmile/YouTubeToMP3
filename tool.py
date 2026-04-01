@@ -31,6 +31,40 @@ except ImportError:  # pragma: no cover - certifi is optional at runtime
 
 APP_TITLE = "YouTube Image + MP3 Downloader"
 DEFAULT_LINK = ""
+FONT_FAMILY = "Helvetica Neue"
+TITLE_FONT = (FONT_FAMILY, 16, "bold")
+SECTION_FONT = (FONT_FAMILY, 11, "bold")
+BODY_FONT = (FONT_FAMILY, 11)
+BUTTON_FONT = (FONT_FAMILY, 10, "bold")
+STATUS_FONT = (FONT_FAMILY, 11, "bold")
+APP_BG = "#0B1220"
+PANEL_BG = "#111827"
+PANEL_SOFT_BG = "#0F172A"
+PANEL_BORDER = "#233047"
+LEFT_PANEL_BORDER = "#304566"
+RIGHT_PANEL_BORDER = "#2A3B57"
+SECTION_BG = "#162033"
+SECTION_BORDER = "#25324A"
+ENTRY_BG = "#0E1726"
+ENTRY_BORDER = "#314158"
+ENTRY_BORDER_FOCUS = "#60A5FA"
+TEXT_PRIMARY = "#E5EDF7"
+TEXT_MUTED = "#94A3B8"
+ACCENT = "#3B82F6"
+ACCENT_ACTIVE = "#2563EB"
+ACCENT_SOFT = "#172554"
+BUTTON_BG = "#334155"
+BUTTON_ACTIVE = "#475569"
+DANGER_BG = "#7F1D1D"
+DANGER_BG_ACTIVE = "#991B1B"
+DANGER_FG = "#FEE2E2"
+LOG_BG = SECTION_BG
+LOG_FG = TEXT_PRIMARY
+SCROLLBAR_BG = "#334155"
+SCROLLBAR_ACTIVE = "#475569"
+SCROLLBAR_TROUGH = "#0F172A"
+PREVIEW_WIDTH = 280
+PREVIEW_HEIGHT = 158
 
 
 def sanitize_filename(value: str) -> str:
@@ -63,6 +97,10 @@ def extract_video_id(url: str) -> str | None:
     return None
 
 
+def build_canonical_youtube_url(video_id: str) -> str:
+    return f"https://www.youtube.com/watch?v={video_id}"
+
+
 def build_thumbnail_url(video_id: str) -> str:
     return f"https://i.ytimg.com/vi/{video_id}/maxresdefault.jpg"
 
@@ -79,12 +117,113 @@ def fetch_url_bytes(url: str) -> bytes:
         return response.read()
 
 
+class ThemedScrollbar(tk.Canvas):
+    def __init__(
+        self,
+        parent,
+        *,
+        command,
+        track_color: str,
+        thumb_color: str,
+        active_thumb_color: str,
+        width: int = 12,
+    ) -> None:
+        super().__init__(
+            parent,
+            width=width,
+            bg=track_color,
+            highlightthickness=0,
+            bd=0,
+            relief="flat",
+            cursor="hand2",
+        )
+        self.command = command
+        self.track_color = track_color
+        self.thumb_color = thumb_color
+        self.active_thumb_color = active_thumb_color
+        self.first = 0.0
+        self.last = 1.0
+        self.drag_offset = 0.0
+        self.dragging = False
+        self.thumb_id = self.create_rectangle(0, 0, width, 40, fill=thumb_color, outline=thumb_color, width=0)
+
+        self.bind("<Configure>", lambda _event: self._redraw())
+        self.bind("<ButtonPress-1>", self._on_press)
+        self.bind("<B1-Motion>", self._on_drag)
+        self.bind("<ButtonRelease-1>", self._on_release)
+
+    def set(self, first: str, last: str) -> None:
+        self.first = float(first)
+        self.last = float(last)
+        self._redraw()
+
+    def _thumb_geometry(self) -> tuple[float, float, float]:
+        height = max(self.winfo_height(), 1)
+        pad = 2
+        usable_height = max(height - (pad * 2), 1)
+        visible_fraction = max(self.last - self.first, 0.0)
+        thumb_height = max(usable_height * visible_fraction, 28)
+        if visible_fraction >= 0.999:
+            thumb_height = usable_height
+        travel = max(usable_height - thumb_height, 1)
+        thumb_top = pad + (travel * self.first)
+        thumb_bottom = min(thumb_top + thumb_height, height - pad)
+        return thumb_top, thumb_bottom, thumb_height
+
+    def _redraw(self) -> None:
+        self.configure(bg=self.track_color)
+        width = max(self.winfo_width(), 1)
+        pad = 2
+        thumb_top, thumb_bottom, thumb_height = self._thumb_geometry()
+
+        if self.last - self.first >= 0.999:
+            self.itemconfigure(self.thumb_id, state="hidden")
+            return
+
+        self.itemconfigure(self.thumb_id, state="normal")
+        self.coords(self.thumb_id, pad, thumb_top, width - pad, thumb_bottom)
+        fill = self.active_thumb_color if self.dragging else self.thumb_color
+        self.itemconfigure(self.thumb_id, fill=fill, outline=fill)
+
+    def _move_thumb(self, y: float) -> None:
+        height = max(self.winfo_height(), 1)
+        pad = 2
+        usable_height = max(height - (pad * 2), 1)
+        _, _, thumb_height = self._thumb_geometry()
+        max_top = max(usable_height - thumb_height, 1)
+        clamped = min(max(y - pad, 0), max_top)
+        fraction = clamped / max_top if max_top else 0.0
+        self.command("moveto", fraction)
+
+    def _on_press(self, event) -> None:
+        if self.last - self.first >= 0.999:
+            return
+        thumb_top, thumb_bottom, _ = self._thumb_geometry()
+        if thumb_top <= event.y <= thumb_bottom:
+            self.dragging = True
+            self.drag_offset = event.y - thumb_top
+        else:
+            self.dragging = True
+            self.drag_offset = 14
+            self._move_thumb(event.y - self.drag_offset)
+        self._redraw()
+
+    def _on_drag(self, event) -> None:
+        if not self.dragging:
+            return
+        self._move_thumb(event.y - self.drag_offset)
+
+    def _on_release(self, _event) -> None:
+        self.dragging = False
+        self._redraw()
+
+
 class YouTubeToolGUI:
     def __init__(self, root: tk.Tk) -> None:
         self.root = root
         self.root.title(APP_TITLE)
-        self.root.geometry("760x640")
-        self.root.minsize(720, 560)
+        self.root.geometry("1120x720")
+        self.root.minsize(980, 620)
 
         self.message_queue: queue.Queue[tuple[str, Any]] = queue.Queue()
         self.preview_image = None
@@ -93,124 +232,378 @@ class YouTubeToolGUI:
         self.output_dir = tk.StringVar(value=str(Path.cwd() / "downloads"))
         self.status_var = tk.StringVar(value="Ready.")
 
+        self._configure_styles()
         self._build_ui()
         Path(self.output_dir.get()).mkdir(parents=True, exist_ok=True)
         self._poll_queue()
+
+    def _configure_styles(self) -> None:
+        style = ttk.Style()
+        try:
+            style.theme_use("clam")
+        except tk.TclError:
+            pass
+
+        self.root.configure(bg=APP_BG)
+
+        style.configure(".", background=APP_BG, foreground=TEXT_PRIMARY, font=BODY_FONT)
+        style.configure("App.TFrame", background=APP_BG)
+        style.configure(
+            "Accent.TButton",
+            background=ACCENT,
+            foreground="#FFFFFF",
+            borderwidth=0,
+            padding=(16, 12),
+            font=BUTTON_FONT,
+        )
+        style.map(
+            "Accent.TButton",
+            background=[("active", ACCENT_ACTIVE), ("pressed", ACCENT_ACTIVE)],
+        )
+        style.configure(
+            "Action.TButton",
+            background=BUTTON_BG,
+            foreground="#FFFFFF",
+            borderwidth=0,
+            padding=(14, 11),
+            font=BUTTON_FONT,
+        )
+        style.map(
+            "Action.TButton",
+            background=[("active", BUTTON_ACTIVE), ("pressed", BUTTON_ACTIVE)],
+        )
+
+    def _make_card(
+        self,
+        parent,
+        *,
+        bg: str,
+        border_color: str,
+        padx: int = 24,
+        pady: int = 24,
+    ) -> tk.Frame:
+        card = tk.Frame(
+            parent,
+            bg=bg,
+            highlightbackground=border_color,
+            highlightthickness=1,
+            bd=0,
+        )
+        inner = tk.Frame(card, bg=bg, padx=padx, pady=pady)
+        inner.pack(fill="both", expand=True)
+        return card, inner
+
+    def _make_input(self, parent, textvariable: tk.StringVar) -> tuple[tk.Frame, tk.Entry]:
+        shell = tk.Frame(
+            parent,
+            bg=ENTRY_BG,
+            highlightthickness=1,
+            highlightbackground=ENTRY_BORDER,
+            highlightcolor=ENTRY_BORDER_FOCUS,
+            bd=0,
+        )
+        entry = tk.Entry(
+            shell,
+            textvariable=textvariable,
+            bg=ENTRY_BG,
+            fg=TEXT_PRIMARY,
+            insertbackground=TEXT_PRIMARY,
+            relief="flat",
+            bd=0,
+            highlightthickness=0,
+            font=BODY_FONT,
+        )
+        entry.pack(fill="x", expand=True, padx=14, pady=10)
+        return shell, entry
 
     def _build_ui(self) -> None:
         self.root.columnconfigure(0, weight=1)
         self.root.rowconfigure(0, weight=1)
 
-        main = ttk.Frame(self.root, padding=16)
+        main = ttk.Frame(self.root, style="App.TFrame", padding=22)
         main.grid(sticky="nsew")
-        main.columnconfigure(0, weight=1)
-        main.rowconfigure(5, weight=1)
+        main.columnconfigure(0, weight=13)
+        main.columnconfigure(1, weight=7)
+        main.rowconfigure(0, weight=1)
 
-        title = ttk.Label(
+        left_outer, left_panel = self._make_card(
             main,
-            text="Download Thumbnail and Convert YouTube to MP3",
-            font=("Helvetica", 18, "bold"),
+            bg=PANEL_BG,
+            border_color=LEFT_PANEL_BORDER,
         )
-        title.grid(row=0, column=0, sticky="w")
+        left_outer.grid(row=0, column=0, sticky="nsew", padx=(0, 10))
+        left_panel.columnconfigure(0, weight=1)
 
-        subtitle = ttk.Label(
-            main,
-            text="Enter a YouTube video link, choose an output folder, then download the thumbnail or MP3.",
+        tk.Label(
+            left_panel,
+            text="Create Workflow",
+            bg=PANEL_BG,
+            fg=TEXT_PRIMARY,
+            font=TITLE_FONT,
+        ).grid(row=0, column=0, sticky="w")
+
+        link_outer, link_frame = self._make_card(
+            left_panel,
+            bg=SECTION_BG,
+            border_color=SECTION_BORDER,
+            padx=18,
+            pady=18,
         )
-        subtitle.grid(row=1, column=0, sticky="w", pady=(4, 16))
-
-        link_frame = ttk.LabelFrame(main, text="YouTube Link", padding=12)
-        link_frame.grid(row=2, column=0, sticky="ew")
+        link_outer.grid(row=1, column=0, sticky="ew", pady=(18, 0))
         link_frame.columnconfigure(0, weight=1)
+        link_frame.columnconfigure(1, weight=0)
+        link_frame.columnconfigure(2, weight=0)
 
-        link_entry = ttk.Entry(link_frame, textvariable=self.link_var)
-        link_entry.grid(row=0, column=0, sticky="ew", padx=(0, 8))
+        tk.Label(
+            link_frame,
+            text="Input Link Youtube",
+            bg=SECTION_BG,
+            fg=TEXT_PRIMARY,
+            font=SECTION_FONT,
+        ).grid(row=0, column=0, columnspan=3, sticky="w")
+
+        link_input_shell, link_entry = self._make_input(link_frame, self.link_var)
+        link_input_shell.grid(row=1, column=0, columnspan=3, sticky="ew", pady=(12, 0))
         link_entry.bind("<Return>", lambda _: self.load_thumbnail_preview())
 
-        paste_button = ttk.Button(
+        ttk.Button(
             link_frame,
             text="Paste",
+            style="Action.TButton",
             command=self.paste_youtube_link,
-        )
-        paste_button.grid(row=0, column=1, sticky="ew", padx=(0, 8))
+        ).grid(row=2, column=1, sticky="ew", padx=(10, 10), pady=(12, 0))
 
-        preview_button = ttk.Button(
+        ttk.Button(
             link_frame,
-            text="Preview Image",
-            command=self.load_thumbnail_preview,
-        )
-        preview_button.grid(row=0, column=2, sticky="ew")
+            text="Copy",
+            style="Action.TButton",
+            command=self.copy_youtube_link,
+        ).grid(row=2, column=2, sticky="ew", pady=(12, 0))
 
-        dir_frame = ttk.LabelFrame(main, text="Output Folder", padding=12)
-        dir_frame.grid(row=3, column=0, sticky="ew", pady=(12, 0))
+        spacer = tk.Frame(link_frame, bg=SECTION_BG, width=1)
+        spacer.grid(row=2, column=0, sticky="ew", pady=(12, 0))
+
+        dir_outer, dir_frame = self._make_card(
+            left_panel,
+            bg=SECTION_BG,
+            border_color=SECTION_BORDER,
+            padx=18,
+            pady=18,
+        )
+        dir_outer.grid(row=2, column=0, sticky="ew", pady=(16, 0))
         dir_frame.columnconfigure(0, weight=1)
+        dir_frame.columnconfigure(1, weight=0)
 
-        dir_entry = ttk.Entry(dir_frame, textvariable=self.output_dir)
-        dir_entry.grid(row=0, column=0, sticky="ew", padx=(0, 8))
-
-        browse_button = ttk.Button(
+        tk.Label(
             dir_frame,
-            text="Choose Folder",
-            command=self.choose_output_dir,
-        )
-        browse_button.grid(row=0, column=1, sticky="ew")
+            text="Output Folder",
+            bg=SECTION_BG,
+            fg=TEXT_PRIMARY,
+            font=SECTION_FONT,
+        ).grid(row=0, column=0, columnspan=2, sticky="w")
 
-        action_frame = ttk.Frame(main, padding=(0, 14, 0, 14))
-        action_frame.grid(row=4, column=0, sticky="ew")
-        action_frame.columnconfigure((0, 1, 2, 3), weight=1)
+        dir_input_shell, _ = self._make_input(dir_frame, self.output_dir)
+        dir_input_shell.grid(
+            row=1,
+            column=0,
+            sticky="ew",
+            padx=(0, 10),
+            pady=(12, 0),
+        )
+
+        ttk.Button(
+            dir_frame,
+            text="Browse",
+            style="Action.TButton",
+            command=self.choose_output_dir,
+        ).grid(row=1, column=1, sticky="ew", pady=(12, 0))
+
+        actions_outer, action_frame = self._make_card(
+            left_panel,
+            bg=SECTION_BG,
+            border_color=SECTION_BORDER,
+            padx=18,
+            pady=18,
+        )
+        actions_outer.grid(row=3, column=0, sticky="ew", pady=(16, 0))
+        action_frame.columnconfigure(0, weight=1)
+        action_frame.columnconfigure(1, weight=1)
+
+        tk.Label(
+            action_frame,
+            text="Actions",
+            bg=SECTION_BG,
+            fg=TEXT_PRIMARY,
+            font=SECTION_FONT,
+        ).grid(row=0, column=0, columnspan=2, sticky="w")
+
+        ttk.Button(
+            action_frame,
+            text="Run Create",
+            style="Accent.TButton",
+            command=self.run_create,
+        ).grid(row=1, column=0, columnspan=2, sticky="ew", pady=(12, 0))
 
         ttk.Button(
             action_frame,
             text="Download Thumbnail",
+            style="Action.TButton",
             command=self.download_thumbnail,
-        ).grid(row=0, column=0, sticky="ew", padx=(0, 8))
+        ).grid(row=2, column=0, sticky="ew", padx=(0, 8), pady=(12, 0))
 
         ttk.Button(
             action_frame,
-            text="Download and Convert MP3",
+            text="Download MP3",
+            style="Action.TButton",
             command=self.download_mp3,
-        ).grid(row=0, column=1, sticky="ew", padx=8)
+        ).grid(row=2, column=1, sticky="ew", padx=(8, 0), pady=(12, 0))
 
         ttk.Button(
             action_frame,
             text="Open Output Folder",
+            style="Action.TButton",
             command=self.open_output_dir,
-        ).grid(row=0, column=2, sticky="ew", padx=8)
+        ).grid(row=3, column=0, sticky="ew", padx=(0, 8), pady=(10, 0))
 
         ttk.Button(
             action_frame,
             text="Delete Output Folder",
+            style="Action.TButton",
             command=self.delete_output_dir,
-        ).grid(row=0, column=3, sticky="ew", padx=(8, 0))
+        ).grid(row=3, column=1, sticky="ew", padx=(8, 0), pady=(10, 0))
 
-        preview_frame = ttk.LabelFrame(main, text="Thumbnail Preview", padding=12)
-        preview_frame.grid(row=5, column=0, sticky="nsew")
+        right_outer, right_panel = self._make_card(
+            main,
+            bg=PANEL_BG,
+            border_color=RIGHT_PANEL_BORDER,
+        )
+        right_outer.grid(row=0, column=1, sticky="nsew", padx=(10, 0))
+        right_panel.columnconfigure(0, weight=1)
+        right_panel.rowconfigure(3, weight=1)
+
+        tk.Label(
+            right_panel,
+            text="Preview & Activity",
+            bg=PANEL_BG,
+            fg=TEXT_PRIMARY,
+            font=TITLE_FONT,
+        ).grid(row=0, column=0, sticky="w")
+
+        status_outer, status_card = self._make_card(
+            right_panel,
+            bg=ACCENT_SOFT,
+            border_color=RIGHT_PANEL_BORDER,
+            padx=18,
+            pady=18,
+        )
+        status_outer.grid(row=1, column=0, sticky="ew", pady=(18, 0))
+        status_card.columnconfigure(0, weight=1)
+
+        tk.Label(
+            status_card,
+            text="Current Status",
+            bg=ACCENT_SOFT,
+            fg=TEXT_MUTED,
+            font=SECTION_FONT,
+        ).grid(row=0, column=0, sticky="w")
+
+        tk.Label(
+            status_card,
+            textvariable=self.status_var,
+            bg=ACCENT_SOFT,
+            fg=TEXT_PRIMARY,
+            font=STATUS_FONT,
+            wraplength=360,
+            justify="left",
+        ).grid(row=1, column=0, sticky="w", pady=(6, 0))
+
+        preview_outer, preview_frame = self._make_card(
+            right_panel,
+            bg=SECTION_BG,
+            border_color=SECTION_BORDER,
+            padx=18,
+            pady=18,
+        )
+        preview_outer.grid(row=2, column=0, sticky="ew", pady=(16, 0))
         preview_frame.columnconfigure(0, weight=1)
-        preview_frame.rowconfigure(0, weight=1)
 
-        preview_box = tk.Frame(preview_frame, width=100, height=100, bg="#f3f3f3", bd=1, relief="solid")
-        preview_box.grid(row=0, column=0)
+        tk.Label(
+            preview_frame,
+            text="Thumbnail Preview",
+            bg=SECTION_BG,
+            fg=TEXT_PRIMARY,
+            font=SECTION_FONT,
+        ).grid(row=0, column=0, sticky="w")
+
+        preview_box = tk.Frame(
+            preview_frame,
+            width=PREVIEW_WIDTH,
+            height=PREVIEW_HEIGHT,
+            bg=PANEL_SOFT_BG,
+            highlightbackground=RIGHT_PANEL_BORDER,
+            highlightthickness=1,
+            bd=0,
+        )
+        preview_box.grid(row=1, column=0, pady=(12, 0))
         preview_box.grid_propagate(False)
 
         self.preview_label = tk.Label(
             preview_box,
-            text="100x100",
+            text=f"Thumbnail preview\n{PREVIEW_WIDTH} x {PREVIEW_HEIGHT}",
             anchor="center",
             justify="center",
-            bg="#f3f3f3",
+            bg=PANEL_SOFT_BG,
+            fg=TEXT_MUTED,
+            font=(FONT_FAMILY, 13, "bold"),
         )
-        self.preview_label.place(relx=0.5, rely=0.5, anchor="center", width=100, height=100)
+        self.preview_label.place(relx=0.5, rely=0.5, anchor="center", width=PREVIEW_WIDTH - 2, height=PREVIEW_HEIGHT - 2)
 
-        log_frame = ttk.LabelFrame(main, text="Log", padding=12)
-        log_frame.grid(row=6, column=0, sticky="nsew", pady=(12, 0))
+        log_outer, log_frame = self._make_card(
+            right_panel,
+            bg=SECTION_BG,
+            border_color=SECTION_BORDER,
+            padx=18,
+            pady=18,
+        )
+        log_outer.grid(row=3, column=0, sticky="nsew", pady=(16, 0))
         log_frame.columnconfigure(0, weight=1)
-        log_frame.rowconfigure(0, weight=1)
+        log_frame.rowconfigure(1, weight=1)
 
-        self.log_text = tk.Text(log_frame, height=10, wrap="word", state="disabled")
-        self.log_text.grid(row=0, column=0, sticky="nsew")
+        tk.Label(
+            log_frame,
+            text="Activity Log",
+            bg=SECTION_BG,
+            fg=TEXT_PRIMARY,
+            font=SECTION_FONT,
+        ).grid(row=0, column=0, sticky="w")
 
-        status = ttk.Label(main, textvariable=self.status_var)
-        status.grid(row=7, column=0, sticky="w", pady=(10, 0))
+        self.log_text = tk.Text(
+            log_frame,
+            height=14,
+            wrap="word",
+            state="disabled",
+            bg=LOG_BG,
+            fg=LOG_FG,
+            insertbackground=LOG_FG,
+            relief="flat",
+            bd=0,
+            padx=14,
+            pady=14,
+            highlightthickness=0,
+            font=("Menlo", 11),
+        )
+        self.log_text.grid(row=1, column=0, sticky="nsew", pady=(12, 0))
+
+        log_scrollbar = ThemedScrollbar(
+            log_frame,
+            command=self.log_text.yview,
+            track_color=SCROLLBAR_TROUGH,
+            thumb_color=SCROLLBAR_BG,
+            active_thumb_color=SCROLLBAR_ACTIVE,
+            width=12,
+        )
+        log_scrollbar.grid(row=1, column=1, sticky="ns", pady=(12, 0))
+        self.log_text.configure(yscrollcommand=log_scrollbar.set)
 
     def choose_output_dir(self) -> None:
         selected = filedialog.askdirectory(initialdir=self.output_dir.get() or str(Path.cwd()))
@@ -232,6 +625,18 @@ class YouTubeToolGUI:
         self.link_var.set(clipboard_text)
         self.status_var.set("YouTube link pasted from clipboard.")
         self.log("Pasted YouTube link from clipboard.")
+
+    def copy_youtube_link(self) -> None:
+        current_link = self.link_var.get().strip()
+        if not current_link:
+            messagebox.showwarning("Link Empty", "There is no YouTube link to copy.")
+            return
+
+        self.root.clipboard_clear()
+        self.root.clipboard_append(current_link)
+        self.root.update_idletasks()
+        self.status_var.set("YouTube link copied to clipboard.")
+        self.log("Copied YouTube link to clipboard.")
 
     def open_output_dir(self) -> None:
         output_path = Path(self.output_dir.get()).expanduser()
@@ -293,13 +698,18 @@ class YouTubeToolGUI:
             self.log(f"Error deleting output folder: {exc}")
 
     def validate_inputs(self) -> tuple[str, str, str]:
-        url = self.link_var.get().strip()
-        if not url:
+        raw_url = self.link_var.get().strip()
+        if not raw_url:
             raise ValueError("Please enter a YouTube link.")
 
-        video_id = extract_video_id(url)
+        video_id = extract_video_id(raw_url)
         if not video_id:
             raise ValueError("Could not read the video ID from the YouTube link.")
+
+        url = build_canonical_youtube_url(video_id)
+        if raw_url != url:
+            self.link_var.set(url)
+            self.log(f"Normalized YouTube link: {url}")
 
         output_path = Path(self.output_dir.get()).expanduser()
         output_path.mkdir(parents=True, exist_ok=True)
@@ -359,25 +769,31 @@ class YouTubeToolGUI:
 
         self.run_in_thread(task, busy_text="Loading thumbnail preview...")
 
-    def fetch_thumbnail_image(self, video_id: str):
+    def fetch_thumbnail_bytes(self, video_id: str) -> bytes:
+        thumbnail_url = build_thumbnail_url(video_id)
+        try:
+            return fetch_url_bytes(thumbnail_url)
+        except urllib.error.HTTPError:
+            fallback_url = f"https://i.ytimg.com/vi/{video_id}/hqdefault.jpg"
+            return fetch_url_bytes(fallback_url)
+
+    def build_preview_image(self, raw: bytes):
         if Image is None or ImageTk is None:
             raise RuntimeError("Pillow is missing. Install it with: pip install pillow")
 
-        thumbnail_url = build_thumbnail_url(video_id)
-        try:
-            raw = fetch_url_bytes(thumbnail_url)
-        except urllib.error.HTTPError:
-            fallback_url = f"https://i.ytimg.com/vi/{video_id}/hqdefault.jpg"
-            raw = fetch_url_bytes(fallback_url)
-
         image = Image.open(io.BytesIO(raw)).convert("RGB")
-        image.thumbnail((100, 100))
+        resample = Image.Resampling.LANCZOS if hasattr(Image, "Resampling") else Image.LANCZOS
+        image.thumbnail((PREVIEW_WIDTH, PREVIEW_HEIGHT), resample)
 
-        canvas = Image.new("RGB", (100, 100), color="#f3f3f3")
-        offset_x = (100 - image.width) // 2
-        offset_y = (100 - image.height) // 2
+        canvas = Image.new("RGB", (PREVIEW_WIDTH, PREVIEW_HEIGHT), color=PANEL_SOFT_BG)
+        offset_x = (PREVIEW_WIDTH - image.width) // 2
+        offset_y = (PREVIEW_HEIGHT - image.height) // 2
         canvas.paste(image, (offset_x, offset_y))
         return ImageTk.PhotoImage(canvas)
+
+    def fetch_thumbnail_image(self, video_id: str):
+        raw = self.fetch_thumbnail_bytes(video_id)
+        return self.build_preview_image(raw)
 
     def download_thumbnail(self) -> None:
         try:
@@ -400,13 +816,7 @@ class YouTubeToolGUI:
         self.run_in_thread(task, busy_text="Downloading thumbnail...")
 
     def save_thumbnail(self, video_id: str, destination: Path) -> None:
-        thumbnail_url = build_thumbnail_url(video_id)
-        try:
-            raw = fetch_url_bytes(thumbnail_url)
-        except urllib.error.HTTPError:
-            thumbnail_url = f"https://i.ytimg.com/vi/{video_id}/hqdefault.jpg"
-            raw = fetch_url_bytes(thumbnail_url)
-
+        raw = self.fetch_thumbnail_bytes(video_id)
         destination.write_bytes(raw)
 
     def resolve_video_title(self, url: str, video_id: str) -> str:
@@ -430,20 +840,14 @@ class YouTubeToolGUI:
             )
             return f"youtube_{video_id}"
 
-    def download_mp3(self) -> None:
-        try:
-            url, video_id, output_dir = self.validate_inputs()
-        except ValueError as exc:
-            messagebox.showwarning("Missing Information", str(exc))
-            return
-
+    def ensure_mp3_dependencies(self) -> bool:
         if yt_dlp is None:
             messagebox.showerror(
                 "Missing yt-dlp",
                 "The yt-dlp package was not found.\nInstall it with:\n\npip install yt-dlp",
             )
             self.log("Cannot download MP3 because yt-dlp is not installed.")
-            return
+            return False
 
         if shutil.which("ffmpeg") is None:
             messagebox.showerror(
@@ -451,6 +855,18 @@ class YouTubeToolGUI:
                 "`ffmpeg` was not found in PATH.\nPlease install ffmpeg to convert to MP3.",
             )
             self.log("Cannot download MP3 because ffmpeg is not available in PATH.")
+            return False
+
+        return True
+
+    def download_mp3(self) -> None:
+        try:
+            url, video_id, output_dir = self.validate_inputs()
+        except ValueError as exc:
+            messagebox.showwarning("Missing Information", str(exc))
+            return
+
+        if not self.ensure_mp3_dependencies():
             return
 
         def task() -> None:
@@ -463,6 +879,37 @@ class YouTubeToolGUI:
                 self.post_error(str(exc))
 
         self.run_in_thread(task, busy_text="Downloading and converting MP3...")
+
+    def run_create(self) -> None:
+        try:
+            url, video_id, output_dir = self.validate_inputs()
+        except ValueError as exc:
+            messagebox.showwarning("Missing Information", str(exc))
+            return
+
+        if not self.ensure_mp3_dependencies():
+            return
+
+        def task() -> None:
+            self.post_log(f"Starting full create flow for: {url}")
+            try:
+                filename = self.resolve_video_title(url, video_id)
+                raw_thumbnail = self.fetch_thumbnail_bytes(video_id)
+                self.post_log("Loading thumbnail preview...")
+                preview_image = self.build_preview_image(raw_thumbnail)
+                self.message_queue.put(("preview", preview_image))
+                self.post_log("Thumbnail preview updated.")
+                destination = Path(output_dir) / f"{sanitize_filename(filename)}.jpg"
+                destination.write_bytes(raw_thumbnail)
+                self.post_log(f"Saved image: {destination}")
+                self.post_log("Thumbnail download completed. Starting MP3 conversion...")
+                self.convert_youtube_to_mp3(url, output_dir)
+                self.post_status("Run Create completed successfully.")
+                self.post_log(f"Completed MP3 for video ID: {video_id}")
+            except Exception as exc:
+                self.post_error(str(exc))
+
+        self.run_in_thread(task, busy_text="Running full create flow...")
 
     def convert_youtube_to_mp3(self, url: str, output_dir: str) -> None:
         options = {
