@@ -115,7 +115,7 @@ class YouTubeToolGUI:
 
         subtitle = ttk.Label(
             main,
-            text="Enter a YouTube video link, choose an output folder, then download the thumbnail or MP3.",
+            text="Enter a YouTube video link, choose an output folder, then preview or create the thumbnail and MP3.",
         )
         subtitle.grid(row=1, column=0, sticky="w", pady=(4, 16))
 
@@ -157,31 +157,37 @@ class YouTubeToolGUI:
 
         action_frame = ttk.Frame(main, padding=(0, 14, 0, 14))
         action_frame.grid(row=4, column=0, sticky="ew")
-        action_frame.columnconfigure((0, 1, 2, 3), weight=1)
+        action_frame.columnconfigure((0, 1, 2), weight=1)
+
+        ttk.Button(
+            action_frame,
+            text="Run Create",
+            command=self.run_create,
+        ).grid(row=0, column=0, sticky="ew", padx=(0, 8))
 
         ttk.Button(
             action_frame,
             text="Download Thumbnail",
             command=self.download_thumbnail,
-        ).grid(row=0, column=0, sticky="ew", padx=(0, 8))
+        ).grid(row=0, column=1, sticky="ew", padx=8)
 
         ttk.Button(
             action_frame,
             text="Download and Convert MP3",
             command=self.download_mp3,
-        ).grid(row=0, column=1, sticky="ew", padx=8)
+        ).grid(row=0, column=2, sticky="ew", padx=(8, 0))
 
         ttk.Button(
             action_frame,
             text="Open Output Folder",
             command=self.open_output_dir,
-        ).grid(row=0, column=2, sticky="ew", padx=8)
+        ).grid(row=1, column=0, sticky="ew", padx=(0, 8), pady=(8, 0))
 
         ttk.Button(
             action_frame,
             text="Delete Output Folder",
             command=self.delete_output_dir,
-        ).grid(row=0, column=3, sticky="ew", padx=(8, 0))
+        ).grid(row=1, column=1, columnspan=2, sticky="ew", padx=(8, 0), pady=(8, 0))
 
         preview_frame = ttk.LabelFrame(main, text="Thumbnail Preview", padding=12)
         preview_frame.grid(row=5, column=0, sticky="nsew")
@@ -430,20 +436,14 @@ class YouTubeToolGUI:
             )
             return f"youtube_{video_id}"
 
-    def download_mp3(self) -> None:
-        try:
-            url, video_id, output_dir = self.validate_inputs()
-        except ValueError as exc:
-            messagebox.showwarning("Missing Information", str(exc))
-            return
-
+    def ensure_mp3_dependencies(self) -> bool:
         if yt_dlp is None:
             messagebox.showerror(
                 "Missing yt-dlp",
                 "The yt-dlp package was not found.\nInstall it with:\n\npip install yt-dlp",
             )
             self.log("Cannot download MP3 because yt-dlp is not installed.")
-            return
+            return False
 
         if shutil.which("ffmpeg") is None:
             messagebox.showerror(
@@ -451,6 +451,18 @@ class YouTubeToolGUI:
                 "`ffmpeg` was not found in PATH.\nPlease install ffmpeg to convert to MP3.",
             )
             self.log("Cannot download MP3 because ffmpeg is not available in PATH.")
+            return False
+
+        return True
+
+    def download_mp3(self) -> None:
+        try:
+            url, video_id, output_dir = self.validate_inputs()
+        except ValueError as exc:
+            messagebox.showwarning("Missing Information", str(exc))
+            return
+
+        if not self.ensure_mp3_dependencies():
             return
 
         def task() -> None:
@@ -463,6 +475,32 @@ class YouTubeToolGUI:
                 self.post_error(str(exc))
 
         self.run_in_thread(task, busy_text="Downloading and converting MP3...")
+
+    def run_create(self) -> None:
+        try:
+            url, video_id, output_dir = self.validate_inputs()
+        except ValueError as exc:
+            messagebox.showwarning("Missing Information", str(exc))
+            return
+
+        if not self.ensure_mp3_dependencies():
+            return
+
+        def task() -> None:
+            self.post_log(f"Starting full create flow for: {url}")
+            try:
+                filename = self.resolve_video_title(url, video_id)
+                destination = Path(output_dir) / f"{sanitize_filename(filename)}.jpg"
+                self.save_thumbnail(video_id, destination)
+                self.post_log(f"Saved image: {destination}")
+                self.post_log("Thumbnail download completed. Starting MP3 conversion...")
+                self.convert_youtube_to_mp3(url, output_dir)
+                self.post_status("Run Create completed successfully.")
+                self.post_log(f"Completed MP3 for video ID: {video_id}")
+            except Exception as exc:
+                self.post_error(str(exc))
+
+        self.run_in_thread(task, busy_text="Running full create flow...")
 
     def convert_youtube_to_mp3(self, url: str, output_dir: str) -> None:
         options = {

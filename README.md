@@ -6,6 +6,7 @@ This project provides a simple desktop GUI tool for:
 
 - downloading a YouTube thumbnail image
 - converting a YouTube video to MP3
+- running a one-click create flow for both thumbnail and MP3
 - packaging the tool as a macOS `.app`
 
 ## Main Files
@@ -19,6 +20,7 @@ This project provides a simple desktop GUI tool for:
 
 - Enter a YouTube link manually
 - Preview the thumbnail in a small 100x100 box
+- Run `Run Create` to download the thumbnail and MP3 together
 - Download the thumbnail image
 - Download and convert audio to MP3
 - Choose and open the output folder
