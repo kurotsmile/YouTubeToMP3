@@ -1,4 +1,5 @@
 import io
+import json
 import queue
 import re
 import shutil
@@ -65,6 +66,7 @@ SCROLLBAR_ACTIVE = "#475569"
 SCROLLBAR_TROUGH = "#0F172A"
 PREVIEW_WIDTH = 280
 PREVIEW_HEIGHT = 158
+SETTINGS_FILE = Path.home() / ".youtube_to_mp3_settings.json"
 
 
 def sanitize_filename(value: str) -> str:
@@ -227,15 +229,45 @@ class YouTubeToolGUI:
 
         self.message_queue: queue.Queue[tuple[str, Any]] = queue.Queue()
         self.preview_image = None
+        self.settings_path = SETTINGS_FILE
+        settings = self.load_settings()
 
         self.link_var = tk.StringVar(value=DEFAULT_LINK)
         self.output_dir = tk.StringVar(value=str(Path.cwd() / "downloads"))
+        self.auto_delete_output = tk.BooleanVar(value=bool(settings.get("auto_delete_output_on_run", False)))
         self.status_var = tk.StringVar(value="Ready.")
+        self.auto_delete_output.trace_add("write", self.handle_settings_change)
 
         self._configure_styles()
         self._build_ui()
         Path(self.output_dir.get()).mkdir(parents=True, exist_ok=True)
         self._poll_queue()
+
+    def load_settings(self) -> dict[str, Any]:
+        if not self.settings_path.exists():
+            return {}
+
+        try:
+            return json.loads(self.settings_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            print(f"Could not load settings: {exc}")
+            return {}
+
+    def save_settings(self) -> None:
+        payload = {
+            "auto_delete_output_on_run": self.auto_delete_output.get(),
+        }
+
+        try:
+            self.settings_path.write_text(
+                json.dumps(payload, ensure_ascii=True, indent=2),
+                encoding="utf-8",
+            )
+        except OSError as exc:
+            self.log(f"Could not save settings: {exc}")
+
+    def handle_settings_change(self, *_args) -> None:
+        self.save_settings()
 
     def _configure_styles(self) -> None:
         style = ttk.Style()
@@ -472,6 +504,21 @@ class YouTubeToolGUI:
             command=self.delete_output_dir,
         ).grid(row=3, column=1, sticky="ew", padx=(8, 0), pady=(10, 0))
 
+        tk.Checkbutton(
+            action_frame,
+            text="Automatically delete when run",
+            variable=self.auto_delete_output,
+            bg=SECTION_BG,
+            fg=TEXT_PRIMARY,
+            activebackground=SECTION_BG,
+            activeforeground=TEXT_PRIMARY,
+            selectcolor=ENTRY_BG,
+            font=BODY_FONT,
+            highlightthickness=0,
+            bd=0,
+            anchor="w",
+        ).grid(row=4, column=0, columnspan=2, sticky="w", pady=(14, 0))
+
         right_outer, right_panel = self._make_card(
             main,
             bg=PANEL_BG,
@@ -623,8 +670,10 @@ class YouTubeToolGUI:
             return
 
         self.link_var.set(clipboard_text)
-        self.status_var.set("YouTube link pasted from clipboard.")
+        self.status_var.set("YouTube link pasted from clipboard. Starting Run Create...")
         self.log("Pasted YouTube link from clipboard.")
+        self.log("Automatically starting Run Create after paste.")
+        self.run_create()
 
     def copy_youtube_link(self) -> None:
         current_link = self.link_var.get().strip()
@@ -651,12 +700,7 @@ class YouTubeToolGUI:
     def delete_output_dir(self) -> None:
         output_path = Path(self.output_dir.get()).expanduser().resolve()
 
-        protected_paths = {
-            Path("/").resolve(),
-            Path.home().resolve(),
-            Path.cwd().resolve(),
-        }
-        if output_path in protected_paths:
+        if self.is_protected_path(output_path):
             messagebox.showerror(
                 "Cannot Delete",
                 f"This is a protected folder and cannot be deleted:\n\n{output_path}",
@@ -697,7 +741,36 @@ class YouTubeToolGUI:
             messagebox.showerror("Delete Failed", str(exc))
             self.log(f"Error deleting output folder: {exc}")
 
-    def validate_inputs(self) -> tuple[str, str, str]:
+    def is_protected_path(self, output_path: Path) -> bool:
+        protected_paths = {
+            Path("/").resolve(),
+            Path.home().resolve(),
+            Path.cwd().resolve(),
+        }
+        return output_path in protected_paths
+
+    def prepare_output_dir_for_run(self, output_dir: str) -> Path:
+        output_path = Path(output_dir).expanduser().resolve()
+
+        if self.auto_delete_output.get():
+            if self.is_protected_path(output_path):
+                raise RuntimeError(
+                    f"Automatic deletion is blocked for protected folder:\n\n{output_path}"
+                )
+
+            if output_path.exists():
+                if not output_path.is_dir():
+                    raise RuntimeError(f"The current output path is not a folder:\n\n{output_path}")
+
+                shutil.rmtree(output_path)
+                self.post_log(f"Automatically deleted output folder: {output_path}")
+            else:
+                self.post_log("Output folder did not exist, so nothing needed to be deleted.")
+
+        output_path.mkdir(parents=True, exist_ok=True)
+        return output_path
+
+    def validate_inputs(self, *, create_output_dir: bool = True) -> tuple[str, str, str]:
         raw_url = self.link_var.get().strip()
         if not raw_url:
             raise ValueError("Please enter a YouTube link.")
@@ -712,7 +785,8 @@ class YouTubeToolGUI:
             self.log(f"Normalized YouTube link: {url}")
 
         output_path = Path(self.output_dir.get()).expanduser()
-        output_path.mkdir(parents=True, exist_ok=True)
+        if create_output_dir:
+            output_path.mkdir(parents=True, exist_ok=True)
         return url, video_id, str(output_path)
 
     def run_in_thread(self, target, *, busy_text: str) -> None:
@@ -882,7 +956,7 @@ class YouTubeToolGUI:
 
     def run_create(self) -> None:
         try:
-            url, video_id, output_dir = self.validate_inputs()
+            url, video_id, output_dir = self.validate_inputs(create_output_dir=False)
         except ValueError as exc:
             messagebox.showwarning("Missing Information", str(exc))
             return
@@ -893,17 +967,18 @@ class YouTubeToolGUI:
         def task() -> None:
             self.post_log(f"Starting full create flow for: {url}")
             try:
+                output_path = self.prepare_output_dir_for_run(output_dir)
                 filename = self.resolve_video_title(url, video_id)
                 raw_thumbnail = self.fetch_thumbnail_bytes(video_id)
                 self.post_log("Loading thumbnail preview...")
                 preview_image = self.build_preview_image(raw_thumbnail)
                 self.message_queue.put(("preview", preview_image))
                 self.post_log("Thumbnail preview updated.")
-                destination = Path(output_dir) / f"{sanitize_filename(filename)}.jpg"
+                destination = output_path / f"{sanitize_filename(filename)}.jpg"
                 destination.write_bytes(raw_thumbnail)
                 self.post_log(f"Saved image: {destination}")
                 self.post_log("Thumbnail download completed. Starting MP3 conversion...")
-                self.convert_youtube_to_mp3(url, output_dir)
+                self.convert_youtube_to_mp3(url, str(output_path))
                 self.post_status("Run Create completed successfully.")
                 self.post_log(f"Completed MP3 for video ID: {video_id}")
             except Exception as exc:
