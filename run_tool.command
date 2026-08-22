@@ -82,6 +82,9 @@ else
   echo "All Python packages are ready."
 fi
 
+print_header "Updating yt-dlp"
+python -m pip install --upgrade yt-dlp || fail_and_wait "Could not update yt-dlp"
+
 if ! command -v ffmpeg >/dev/null 2>&1; then
   print_header "ffmpeg Warning"
   echo "ffmpeg was not found in PATH."

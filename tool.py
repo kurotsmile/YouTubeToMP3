@@ -79,6 +79,16 @@ def strip_ansi_codes(message: str) -> str:
     return re.sub(r"\x1b\[[0-9;]*m", "", message)
 
 
+def format_download_error(message: str) -> str:
+    cleaned = strip_ansi_codes(message)
+    if "drm protected" in cleaned.lower():
+        return (
+            "This video is DRM protected, so the app cannot download or convert it to MP3.\n\n"
+            "Try a different YouTube video that is playable without DRM protection."
+        )
+    return cleaned
+
+
 def extract_video_id(url: str) -> str | None:
     if not url:
         return None
@@ -235,8 +245,10 @@ class YouTubeToolGUI:
         self.link_var = tk.StringVar(value=DEFAULT_LINK)
         self.output_dir = tk.StringVar(value=str(Path.cwd() / "downloads"))
         self.auto_delete_output = tk.BooleanVar(value=bool(settings.get("auto_delete_output_on_run", False)))
+        self.download_mp3_enabled = tk.BooleanVar(value=bool(settings.get("download_mp3_enabled", True)))
         self.status_var = tk.StringVar(value="Ready.")
         self.auto_delete_output.trace_add("write", self.handle_settings_change)
+        self.download_mp3_enabled.trace_add("write", self.handle_settings_change)
 
         self._configure_styles()
         self._build_ui()
@@ -256,6 +268,7 @@ class YouTubeToolGUI:
     def save_settings(self) -> None:
         payload = {
             "auto_delete_output_on_run": self.auto_delete_output.get(),
+            "download_mp3_enabled": self.download_mp3_enabled.get(),
         }
 
         try:
@@ -506,6 +519,21 @@ class YouTubeToolGUI:
 
         tk.Checkbutton(
             action_frame,
+            text="Download MP3",
+            variable=self.download_mp3_enabled,
+            bg=SECTION_BG,
+            fg=TEXT_PRIMARY,
+            activebackground=SECTION_BG,
+            activeforeground=TEXT_PRIMARY,
+            selectcolor=ENTRY_BG,
+            font=BODY_FONT,
+            highlightthickness=0,
+            bd=0,
+            anchor="w",
+        ).grid(row=4, column=0, columnspan=2, sticky="w", pady=(14, 0))
+
+        tk.Checkbutton(
+            action_frame,
             text="Automatically delete when run",
             variable=self.auto_delete_output,
             bg=SECTION_BG,
@@ -517,7 +545,7 @@ class YouTubeToolGUI:
             highlightthickness=0,
             bd=0,
             anchor="w",
-        ).grid(row=4, column=0, columnspan=2, sticky="w", pady=(14, 0))
+        ).grid(row=5, column=0, columnspan=2, sticky="w", pady=(8, 0))
 
         right_outer, right_panel = self._make_card(
             main,
@@ -807,7 +835,7 @@ class YouTubeToolGUI:
         self.message_queue.put(("status", message))
 
     def post_error(self, message: str) -> None:
-        self.message_queue.put(("error", strip_ansi_codes(message)))
+        self.message_queue.put(("error", format_download_error(message)))
 
     def _poll_queue(self) -> None:
         while not self.message_queue.empty():
@@ -934,6 +962,11 @@ class YouTubeToolGUI:
         return True
 
     def download_mp3(self) -> None:
+        if not self.download_mp3_enabled.get():
+            self.status_var.set("MP3 download is disabled.")
+            self.log("Download MP3 is unchecked, so no MP3 file was downloaded.")
+            return
+
         try:
             url, video_id, output_dir = self.validate_inputs()
         except ValueError as exc:
@@ -961,7 +994,8 @@ class YouTubeToolGUI:
             messagebox.showwarning("Missing Information", str(exc))
             return
 
-        if not self.ensure_mp3_dependencies():
+        should_download_mp3 = self.download_mp3_enabled.get()
+        if should_download_mp3 and not self.ensure_mp3_dependencies():
             return
 
         def task() -> None:
@@ -977,10 +1011,13 @@ class YouTubeToolGUI:
                 destination = output_path / f"{sanitize_filename(filename)}.jpg"
                 destination.write_bytes(raw_thumbnail)
                 self.post_log(f"Saved image: {destination}")
-                self.post_log("Thumbnail download completed. Starting MP3 conversion...")
-                self.convert_youtube_to_mp3(url, str(output_path))
+                if should_download_mp3:
+                    self.post_log("Thumbnail download completed. Starting MP3 conversion...")
+                    self.convert_youtube_to_mp3(url, str(output_path))
+                    self.post_log(f"Completed MP3 for video ID: {video_id}")
+                else:
+                    self.post_log("Download MP3 is unchecked, so MP3 conversion was skipped.")
                 self.post_status("Run Create completed successfully.")
-                self.post_log(f"Completed MP3 for video ID: {video_id}")
             except Exception as exc:
                 self.post_error(str(exc))
 
@@ -994,6 +1031,14 @@ class YouTubeToolGUI:
             "quiet": True,
             "no_warnings": True,
             "nocheckcertificate": True,
+            "retries": 10,
+            "fragment_retries": 10,
+            "extractor_retries": 5,
+            "extractor_args": {
+                "youtube": {
+                    "player_client": ["web_embedded", "web", "tv"],
+                },
+            },
             "postprocessors": [
                 {
                     "key": "FFmpegExtractAudio",
