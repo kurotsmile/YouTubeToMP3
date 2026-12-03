@@ -1,13 +1,17 @@
 import io
 import json
+import os
 import queue
+import random
 import re
 import shutil
 import ssl
+import sys
 import threading
 import urllib.error
 import urllib.parse
 import urllib.request
+import webbrowser
 from pathlib import Path
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
@@ -67,6 +71,58 @@ SCROLLBAR_TROUGH = "#0F172A"
 PREVIEW_WIDTH = 280
 PREVIEW_HEIGHT = 158
 SETTINGS_FILE = Path.home() / ".youtube_to_mp3_settings.json"
+MV_HISTORY_FILE = Path.home() / ".youtube_to_mp3_mv_get_history.json"
+MV_MUSIC_LIMIT = 20
+MV_SEARCH_QUERIES = [
+    "official music video pop",
+    "official music video rock",
+    "official music video hip hop",
+    "official music video r&b",
+    "official music video edm",
+    "official music video acoustic",
+    "official music video vietnam",
+    "latest official music video",
+    "top music video official",
+    "live music video official",
+]
+FALLBACK_MV_MUSIC = [
+    ("Mark Ronson - Uptown Funk ft. Bruno Mars", "https://www.youtube.com/watch?v=OPf0YbXqDm0"),
+    ("The Weeknd - Blinding Lights", "https://www.youtube.com/watch?v=4NRXx6U8ABQ"),
+    ("Dua Lipa - Levitating", "https://www.youtube.com/watch?v=TUVcZfQe-Kw"),
+    ("Imagine Dragons - Believer", "https://www.youtube.com/watch?v=7wtfhZwyrcc"),
+    ("Adele - Rolling in the Deep", "https://www.youtube.com/watch?v=rYEDA3JcQqw"),
+    ("Maroon 5 - Sugar", "https://www.youtube.com/watch?v=09R8_2nJtjg"),
+    ("Ed Sheeran - Shape of You", "https://www.youtube.com/watch?v=JGwWNGJdvx8"),
+    ("Sia - Chandelier", "https://www.youtube.com/watch?v=2vjPBrBU-TM"),
+    ("Taylor Swift - Shake It Off", "https://www.youtube.com/watch?v=nfWlot6h_JM"),
+    ("Coldplay - Hymn For The Weekend", "https://www.youtube.com/watch?v=YykjpeuMNEk"),
+]
+
+
+def configure_executable_path() -> None:
+    """Add common package-manager bin folders for GUI-launched macOS apps.
+
+    Applications opened from Finder do not inherit the interactive shell PATH,
+    so Homebrew's ffmpeg can be installed and still be invisible to the app.
+    """
+    current_entries = [entry for entry in os.environ.get("PATH", "").split(os.pathsep) if entry]
+    common_entries = [
+        "/opt/homebrew/bin",  # Homebrew on Apple Silicon
+        "/usr/local/bin",  # Homebrew on Intel Macs
+        "/opt/local/bin",  # MacPorts
+    ]
+    path_entries = [entry for entry in common_entries if Path(entry).is_dir()]
+    path_entries.extend(entry for entry in current_entries if entry not in path_entries)
+    os.environ["PATH"] = os.pathsep.join(path_entries)
+
+
+configure_executable_path()
+
+
+def get_default_output_dir() -> Path:
+    if getattr(sys, "frozen", False):
+        return Path.home() / "Downloads" / "YouTubeToMP3"
+    return Path(__file__).resolve().parent / "downloads"
 
 
 def sanitize_filename(value: str) -> str:
@@ -111,6 +167,13 @@ def extract_video_id(url: str) -> str | None:
 
 def build_canonical_youtube_url(video_id: str) -> str:
     return f"https://www.youtube.com/watch?v={video_id}"
+
+
+def normalize_youtube_url(url: str) -> str:
+    video_id = extract_video_id(url)
+    if video_id:
+        return build_canonical_youtube_url(video_id)
+    return url.strip()
 
 
 def build_thumbnail_url(video_id: str) -> str:
@@ -239,11 +302,17 @@ class YouTubeToolGUI:
 
         self.message_queue: queue.Queue[tuple[str, Any]] = queue.Queue()
         self.preview_image = None
+        self.mv_music_window = None
+        self.mv_music_body = None
+        self.mv_music_canvas = None
+        self.current_mv_music_items: list[dict[str, str]] = []
         self.settings_path = SETTINGS_FILE
+        self.mv_history_path = MV_HISTORY_FILE
+        self.gotten_mv_links = self.load_gotten_mv_links()
         settings = self.load_settings()
 
         self.link_var = tk.StringVar(value=DEFAULT_LINK)
-        self.output_dir = tk.StringVar(value=str(Path.cwd() / "downloads"))
+        self.output_dir = tk.StringVar(value=str(get_default_output_dir()))
         self.auto_delete_output = tk.BooleanVar(value=bool(settings.get("auto_delete_output_on_run", False)))
         self.download_mp3_enabled = tk.BooleanVar(value=bool(settings.get("download_mp3_enabled", True)))
         self.status_var = tk.StringVar(value="Ready.")
@@ -281,6 +350,48 @@ class YouTubeToolGUI:
 
     def handle_settings_change(self, *_args) -> None:
         self.save_settings()
+
+    def load_gotten_mv_links(self) -> set[str]:
+        if not self.mv_history_path.exists():
+            return set()
+
+        try:
+            payload = json.loads(self.mv_history_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            print(f"Could not load MV Music history: {exc}")
+            return set()
+
+        if isinstance(payload, dict):
+            links = payload.get("gotten_links", [])
+        elif isinstance(payload, list):
+            links = payload
+        else:
+            links = []
+
+        return {normalize_youtube_url(str(link)) for link in links if str(link).strip()}
+
+    def save_gotten_mv_links(self) -> None:
+        payload = {
+            "gotten_links": sorted(self.gotten_mv_links),
+        }
+
+        try:
+            self.mv_history_path.write_text(
+                json.dumps(payload, ensure_ascii=True, indent=2),
+                encoding="utf-8",
+            )
+        except OSError as exc:
+            self.log(f"Could not save MV Music history: {exc}")
+
+    def mark_mv_music_link_as_gotten(self, link: str) -> None:
+        normalized_link = normalize_youtube_url(link)
+        self.gotten_mv_links = self.load_gotten_mv_links()
+        if normalized_link in self.gotten_mv_links:
+            return
+
+        self.gotten_mv_links.add(normalized_link)
+        self.save_gotten_mv_links()
+        self.log(f"Saved MV Music link to history database: {normalized_link}")
 
     def _configure_styles(self) -> None:
         style = ttk.Style()
@@ -517,6 +628,13 @@ class YouTubeToolGUI:
             command=self.delete_output_dir,
         ).grid(row=3, column=1, sticky="ew", padx=(8, 0), pady=(10, 0))
 
+        ttk.Button(
+            action_frame,
+            text="List MV Music",
+            style="Action.TButton",
+            command=self.list_mv_music,
+        ).grid(row=4, column=0, columnspan=2, sticky="ew", pady=(10, 0))
+
         tk.Checkbutton(
             action_frame,
             text="Download MP3",
@@ -530,7 +648,7 @@ class YouTubeToolGUI:
             highlightthickness=0,
             bd=0,
             anchor="w",
-        ).grid(row=4, column=0, columnspan=2, sticky="w", pady=(14, 0))
+        ).grid(row=5, column=0, columnspan=2, sticky="w", pady=(14, 0))
 
         tk.Checkbutton(
             action_frame,
@@ -545,7 +663,7 @@ class YouTubeToolGUI:
             highlightthickness=0,
             bd=0,
             anchor="w",
-        ).grid(row=5, column=0, columnspan=2, sticky="w", pady=(8, 0))
+        ).grid(row=6, column=0, columnspan=2, sticky="w", pady=(8, 0))
 
         right_outer, right_panel = self._make_card(
             main,
@@ -715,6 +833,310 @@ class YouTubeToolGUI:
         self.status_var.set("YouTube link copied to clipboard.")
         self.log("Copied YouTube link to clipboard.")
 
+    def copy_mv_music_link(self, link: str) -> None:
+        self.root.clipboard_clear()
+        self.root.clipboard_append(link)
+        self.root.update_idletasks()
+        self.status_var.set("MV Music link copied to clipboard.")
+        self.log(f"Copied MV Music link: {link}")
+
+    def open_mv_music_link(self, link: str) -> None:
+        try:
+            webbrowser.open_new_tab(link)
+            self.status_var.set("Opened MV Music link in browser.")
+            self.log(f"Opened MV Music link: {link}")
+        except Exception as exc:
+            messagebox.showerror("Cannot Open Link", str(exc))
+            self.log(f"Error opening MV Music link: {exc}")
+
+    def get_mv_music_link(self, link: str) -> None:
+        normalized_link = normalize_youtube_url(link)
+        self.mark_mv_music_link_as_gotten(normalized_link)
+        self.current_mv_music_items = [
+            item
+            for item in self.current_mv_music_items
+            if normalize_youtube_url(item.get("url", "")) != normalized_link
+        ]
+        self.render_mv_music_list(self.current_mv_music_items)
+        self.link_var.set(normalized_link)
+        self.status_var.set("MV Music link selected. Starting Run Create...")
+        self.log(f"Selected MV Music link: {normalized_link}")
+        self.log("Automatically starting Run Create from MV Music list.")
+        self.run_create()
+
+    def list_mv_music(self) -> None:
+        self.show_mv_music_window()
+        self.render_mv_music_loading()
+
+        def task() -> None:
+            self.post_log("Loading random MV Music list...")
+            try:
+                items = self.fetch_random_music_videos()
+                self.message_queue.put(("mv_list", items))
+                self.post_status("Random MV Music list loaded.")
+                self.post_log(f"Loaded {len(items)} random MV Music links.")
+            except Exception as exc:
+                self.post_error(str(exc))
+
+        self.run_in_thread(task, busy_text="Loading random MV Music list...")
+
+    def fetch_random_music_videos(self) -> list[dict[str, str]]:
+        self.gotten_mv_links = self.load_gotten_mv_links()
+
+        if yt_dlp is None:
+            return self.build_fallback_mv_music()
+
+        query = random.choice(MV_SEARCH_QUERIES)
+        options = {
+            "quiet": True,
+            "skip_download": True,
+            "no_warnings": True,
+            "nocheckcertificate": True,
+            "extract_flat": True,
+            "default_search": "ytsearch",
+        }
+        try:
+            with yt_dlp.YoutubeDL(options) as ydl:
+                info = ydl.extract_info(f"ytsearch{MV_MUSIC_LIMIT * 5}:{query}", download=False)
+        except Exception as exc:
+            self.post_log(
+                "Could not load random songs from YouTube search, so a built-in YouTube MV list was used. "
+                f"Details: {strip_ansi_codes(str(exc))}"
+            )
+            return self.build_fallback_mv_music()
+
+        entries = list(info.get("entries") or [])
+        random.shuffle(entries)
+
+        items: list[dict[str, str]] = []
+        seen_urls: set[str] = set()
+        for entry in entries:
+            title = (entry.get("title") or "YouTube Music Video").strip()
+            video_id = entry.get("id")
+            raw_url = entry.get("url") or entry.get("webpage_url")
+            if video_id:
+                url = normalize_youtube_url(build_canonical_youtube_url(video_id))
+            elif raw_url and str(raw_url).startswith("http"):
+                url = normalize_youtube_url(str(raw_url))
+            else:
+                continue
+
+            if url in seen_urls or url in self.gotten_mv_links:
+                continue
+
+            seen_urls.add(url)
+            items.append({"title": title, "url": url})
+            if len(items) >= MV_MUSIC_LIMIT:
+                break
+
+        if items:
+            return items
+        return self.build_fallback_mv_music()
+
+    def build_fallback_mv_music(self) -> list[dict[str, str]]:
+        self.gotten_mv_links = self.load_gotten_mv_links()
+        available_items = [
+            (title, normalize_youtube_url(url))
+            for title, url in FALLBACK_MV_MUSIC
+            if normalize_youtube_url(url) not in self.gotten_mv_links
+        ]
+        fallback_items = random.sample(available_items, k=min(MV_MUSIC_LIMIT, len(available_items)))
+        return [{"title": title, "url": url} for title, url in fallback_items]
+
+    def show_mv_music_window(self) -> None:
+        if self.mv_music_window is not None and self.mv_music_window.winfo_exists():
+            self.mv_music_window.deiconify()
+            self.mv_music_window.lift()
+            self.mv_music_window.focus_force()
+            return
+
+        window = tk.Toplevel(self.root)
+        window.title("Random MV Music")
+        window.geometry("760x620")
+        window.minsize(620, 420)
+        window.configure(bg=APP_BG)
+        window.columnconfigure(0, weight=1)
+        window.rowconfigure(1, weight=1)
+        self.mv_music_window = window
+
+        def handle_close() -> None:
+            self.mv_music_window = None
+            self.mv_music_body = None
+            self.mv_music_canvas = None
+            window.destroy()
+
+        window.protocol("WM_DELETE_WINDOW", handle_close)
+
+        header = tk.Frame(window, bg=APP_BG, padx=20, pady=18)
+        header.grid(row=0, column=0, sticky="ew")
+        header.columnconfigure(0, weight=1)
+
+        tk.Label(
+            header,
+            text="Random MV Music",
+            bg=APP_BG,
+            fg=TEXT_PRIMARY,
+            font=TITLE_FONT,
+        ).grid(row=0, column=0, sticky="w")
+
+        ttk.Button(
+            header,
+            text="Refresh List",
+            style="Action.TButton",
+            command=self.list_mv_music,
+        ).grid(row=0, column=1, sticky="e")
+
+        body_shell = tk.Frame(window, bg=PANEL_BG, padx=16, pady=16)
+        body_shell.grid(row=1, column=0, sticky="nsew", padx=20, pady=(0, 20))
+        body_shell.columnconfigure(0, weight=1)
+        body_shell.rowconfigure(0, weight=1)
+
+        canvas = tk.Canvas(
+            body_shell,
+            bg=PANEL_BG,
+            highlightthickness=0,
+            bd=0,
+        )
+        canvas.grid(row=0, column=0, sticky="nsew")
+        self.mv_music_canvas = canvas
+
+        scrollbar = ThemedScrollbar(
+            body_shell,
+            command=canvas.yview,
+            track_color=SCROLLBAR_TROUGH,
+            thumb_color=SCROLLBAR_BG,
+            active_thumb_color=SCROLLBAR_ACTIVE,
+            width=12,
+        )
+        scrollbar.grid(row=0, column=1, sticky="ns", padx=(10, 0))
+        canvas.configure(yscrollcommand=scrollbar.set)
+
+        content = tk.Frame(canvas, bg=PANEL_BG)
+        content.columnconfigure(0, weight=1)
+        self.mv_music_body = content
+        content_window = canvas.create_window((0, 0), window=content, anchor="nw")
+
+        def update_scroll_region(_event=None) -> None:
+            canvas.configure(scrollregion=canvas.bbox("all"))
+
+        def update_content_width(event) -> None:
+            canvas.itemconfigure(content_window, width=event.width)
+
+        def scroll_with_mousewheel(event) -> None:
+            if canvas.bbox("all"):
+                canvas.yview_scroll(int(-1 * (event.delta / 120)), "units")
+
+        content.bind("<Configure>", update_scroll_region)
+        canvas.bind("<Configure>", update_content_width)
+        window.bind("<MouseWheel>", scroll_with_mousewheel)
+        canvas.bind("<MouseWheel>", scroll_with_mousewheel)
+        content.bind("<MouseWheel>", scroll_with_mousewheel)
+
+    def render_mv_music_loading(self) -> None:
+        if self.mv_music_body is None:
+            return
+
+        for child in self.mv_music_body.winfo_children():
+            child.destroy()
+
+        tk.Label(
+            self.mv_music_body,
+            text="Loading random YouTube songs...",
+            bg=PANEL_BG,
+            fg=TEXT_MUTED,
+            font=BODY_FONT,
+            pady=18,
+        ).grid(row=0, column=0, sticky="w")
+
+    def render_mv_music_list(self, items: list[dict[str, str]]) -> None:
+        if self.mv_music_window is None or not self.mv_music_window.winfo_exists():
+            return
+
+        if self.mv_music_body is None:
+            return
+
+        self.current_mv_music_items = items
+
+        for child in self.mv_music_body.winfo_children():
+            child.destroy()
+
+        if not items:
+            tk.Label(
+                self.mv_music_body,
+                text="No unused MV Music links found. Click Refresh List to try another YouTube search.",
+                bg=PANEL_BG,
+                fg=TEXT_MUTED,
+                font=BODY_FONT,
+                wraplength=620,
+                justify="left",
+                pady=18,
+            ).grid(row=0, column=0, sticky="w")
+            return
+
+        for row_index, item in enumerate(items):
+            row = tk.Frame(
+                self.mv_music_body,
+                bg=PANEL_SOFT_BG,
+                highlightbackground=RIGHT_PANEL_BORDER,
+                highlightthickness=1,
+                bd=0,
+            )
+            row.grid(row=row_index, column=0, sticky="ew", pady=(0, 8))
+            row.columnconfigure(0, weight=1)
+
+            text_frame = tk.Frame(row, bg=PANEL_SOFT_BG, padx=10, pady=8)
+            text_frame.grid(row=0, column=0, sticky="ew")
+            text_frame.columnconfigure(0, weight=1)
+
+            title = item.get("title", "YouTube Music Video")
+            url = item.get("url", "")
+
+            tk.Label(
+                text_frame,
+                text=title,
+                bg=PANEL_SOFT_BG,
+                fg=TEXT_PRIMARY,
+                font=(FONT_FAMILY, 10, "bold"),
+                anchor="w",
+                justify="left",
+                wraplength=430,
+            ).grid(row=0, column=0, sticky="ew")
+
+            tk.Label(
+                text_frame,
+                text=url,
+                bg=PANEL_SOFT_BG,
+                fg=TEXT_MUTED,
+                font=(FONT_FAMILY, 9),
+                anchor="w",
+                justify="left",
+                wraplength=430,
+            ).grid(row=1, column=0, sticky="ew", pady=(3, 0))
+
+            ttk.Button(
+                row,
+                text="Copy",
+                style="Action.TButton",
+                command=lambda link=url: self.copy_mv_music_link(link),
+            ).grid(row=0, column=1, sticky="ns", padx=(8, 0), pady=10)
+
+            ttk.Button(
+                row,
+                text="Open",
+                style="Action.TButton",
+                command=lambda link=url: self.open_mv_music_link(link),
+            ).grid(row=0, column=2, sticky="ns", padx=(8, 0), pady=10)
+
+            ttk.Button(
+                row,
+                text="Get",
+                style="Accent.TButton",
+                command=lambda link=url: self.get_mv_music_link(link),
+            ).grid(row=0, column=3, sticky="ns", padx=(8, 10), pady=10)
+
+        if self.mv_music_canvas is not None:
+            self.mv_music_canvas.yview_moveto(0)
+
     def open_output_dir(self) -> None:
         output_path = Path(self.output_dir.get()).expanduser()
         output_path.mkdir(parents=True, exist_ok=True)
@@ -842,6 +1264,8 @@ class YouTubeToolGUI:
             kind, message = self.message_queue.get()
             if kind == "preview":
                 self.handle_preview_message(message)
+            elif kind == "mv_list":
+                self.render_mv_music_list(message)
             elif kind == "log":
                 self.log(message)
             elif kind == "status":
@@ -954,9 +1378,12 @@ class YouTubeToolGUI:
         if shutil.which("ffmpeg") is None:
             messagebox.showerror(
                 "Missing ffmpeg",
-                "`ffmpeg` was not found in PATH.\nPlease install ffmpeg to convert to MP3.",
+                "`ffmpeg` was not found.\n\n"
+                "Install it with Homebrew to convert to MP3:\n"
+                "brew install ffmpeg\n\n"
+                "Then close and reopen the application.",
             )
-            self.log("Cannot download MP3 because ffmpeg is not available in PATH.")
+            self.log("Cannot download MP3 because ffmpeg is not installed or could not be found.")
             return False
 
         return True
@@ -1024,6 +1451,7 @@ class YouTubeToolGUI:
         self.run_in_thread(task, busy_text="Running full create flow...")
 
     def convert_youtube_to_mp3(self, url: str, output_dir: str) -> None:
+        ffmpeg_path = shutil.which("ffmpeg")
         options = {
             "format": "bestaudio/best",
             "outtmpl": str(Path(output_dir) / "%(title)s.%(ext)s"),
@@ -1034,11 +1462,6 @@ class YouTubeToolGUI:
             "retries": 10,
             "fragment_retries": 10,
             "extractor_retries": 5,
-            "extractor_args": {
-                "youtube": {
-                    "player_client": ["web_embedded", "web", "tv"],
-                },
-            },
             "postprocessors": [
                 {
                     "key": "FFmpegExtractAudio",
@@ -1047,6 +1470,9 @@ class YouTubeToolGUI:
                 }
             ],
         }
+
+        if ffmpeg_path:
+            options["ffmpeg_location"] = str(Path(ffmpeg_path).parent)
 
         with yt_dlp.YoutubeDL(options) as ydl:
             ydl.download([url])

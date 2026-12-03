@@ -13,7 +13,7 @@ This project provides a simple desktop GUI tool for:
 - `tool.py`: the Tkinter GUI application
 - `run_tool.command`: launches the tool and installs missing Python packages if needed
 - `build_macos_app.command`: builds a macOS `.app` bundle with PyInstaller
-- `assets/app_icon.png`: app icon source image
+- `icon.png`: app icon source image used by the macOS build command
 
 ## Features
 
@@ -33,7 +33,7 @@ Double-click:
 Or run from Terminal:
 
 ```bash
-cd /Users/rot/Desktop/YouTubeToMP3
+cd /path/to/YouTubeToMP3
 ./run_tool.command
 ```
 
@@ -46,14 +46,14 @@ Double-click:
 Or run from Terminal:
 
 ```bash
-cd /Users/rot/Desktop/YouTubeToMP3
+cd /path/to/YouTubeToMP3
 ./build_macos_app.command
 ```
 
 The built app will be created at:
 
 ```bash
-/Users/rot/Desktop/YouTubeToMP3/dist/YouTubeToMP3.app
+dist/YouTubeToMP3.app
 ```
 
 ## Requirements
@@ -71,5 +71,6 @@ brew install ffmpeg
 ## Notes
 
 - The launcher script creates and uses a local `.venv` when needed.
-- The build script creates the `.icns` icon automatically from the PNG icon.
+- The macOS launcher and `.app` automatically check the standard Homebrew and MacPorts locations for `ffmpeg`.
+- The build script creates `assets/app_icon.icns` automatically from `icon.png`.
 - If macOS blocks the app on first launch, right-click the app and choose `Open`.

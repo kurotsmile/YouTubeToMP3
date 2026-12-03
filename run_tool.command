@@ -5,6 +5,10 @@ set -u
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 cd "$SCRIPT_DIR" || exit 1
 
+# Finder/Terminal launch services may not include Homebrew in PATH.
+# Add the standard macOS package-manager locations before dependency checks.
+export PATH="/opt/homebrew/bin:/usr/local/bin:/opt/local/bin:$PATH"
+
 VENV_DIR="$SCRIPT_DIR/.venv"
 TOOL_FILE="$SCRIPT_DIR/tool.py"
 LOG_FILE="$SCRIPT_DIR/run_tool.log"

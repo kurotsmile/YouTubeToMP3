@@ -1,13 +1,18 @@
 # -*- mode: python ; coding: utf-8 -*-
+from pathlib import Path
+
 from PyInstaller.utils.hooks import collect_data_files
+
+project_dir = Path(SPECPATH).resolve()
+icon_file = project_dir / 'assets' / 'app_icon.icns'
 
 datas = []
 datas += collect_data_files('certifi')
 
 
 a = Analysis(
-    ['/Users/rot/Desktop/YouTubeToMP3/tool.py'],
-    pathex=[],
+    [str(project_dir / 'tool.py')],
+    pathex=[str(project_dir)],
     binaries=[],
     datas=datas,
     hiddenimports=['PIL._tkinter_finder'],
@@ -36,7 +41,7 @@ exe = EXE(
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
-    icon=['/Users/rot/Desktop/YouTubeToMP3/assets/app_icon.icns'],
+    icon=[str(icon_file)],
 )
 coll = COLLECT(
     exe,
@@ -50,6 +55,6 @@ coll = COLLECT(
 app = BUNDLE(
     coll,
     name='YouTubeToMP3.app',
-    icon='/Users/rot/Desktop/YouTubeToMP3/assets/app_icon.icns',
+    icon=str(icon_file),
     bundle_identifier=None,
 )
